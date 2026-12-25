@@ -155,7 +155,10 @@ class OpencodeSubagent(SubagentPort):
             return SubagentOutcome(ok=False, error=f"Could not start opencode: {exc}")
 
         link, result_error = find_link(
-            run_dir / "result.txt", log_path, self._settings.allowed_hosts
+            run_dir / "result.txt",
+            log_path,
+            self._settings.allowed_hosts,
+            allow_log_fallback=not timed_out,
         )
         if link:
             logger.info("[task %s] job search OK: %s", task_id, link)

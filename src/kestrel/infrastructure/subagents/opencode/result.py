@@ -42,13 +42,19 @@ def is_safe_link(url: str, allowed_hosts: Sequence[str]) -> bool:
 
 
 def find_link(
-    result_file: Path, log_file: Path, allowed_hosts: Sequence[str]
+    result_file: Path,
+    log_file: Path,
+    allowed_hosts: Sequence[str],
+    *,
+    allow_log_fallback: bool = True,
 ) -> tuple[str | None, str | None]:
     """Return (link, error).
 
     Prefers result.txt. Falls back to the last allowed link in the log when
     result.txt has no usable link (e.g. the worker wrote the link only to its
     output). An "ERROR..." result.txt line is returned as the error.
+    Callers pass allow_log_fallback=False when the run failed (for example a
+    timeout), because navigation URLs in the worker log are not a result.
     """
     text = read_text(result_file).strip()
     if text.upper().startswith("ERROR"):
@@ -59,6 +65,8 @@ def find_link(
         if is_safe_link(cleaned, allowed_hosts):
             return cleaned, None
 
+    if not allow_log_fallback:
+        return None, None
     for url in reversed(URL_RE.findall(read_text(log_file))):
         cleaned = url.rstrip(".,;:")
         if is_safe_link(cleaned, allowed_hosts):
