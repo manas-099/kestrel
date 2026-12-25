@@ -1,0 +1,20 @@
+# --- runtime secrets / config ---
+.env
+
+# --- local state and logs ---
+runs/
+kestrel.log
+kestrel.log.*
+bot.log
+
+# --- python / tooling ---
+__pycache__/
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# --- personal files kept local (not part of the repo) ---
+system_prompt.md
+bot.py
+info.md
+requirements.txt
