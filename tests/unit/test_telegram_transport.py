@@ -387,3 +387,43 @@ def test_run_polls_with_pending_updates_dropped(transport, monkeypatch):
     monkeypatch.setattr(transport.app, "run_polling", lambda **kwargs: calls.append(kwargs))
     transport.run()
     assert calls == [{"drop_pending_updates": True}]
+
+
+async def test_bind_streaming_passes_on_delta_and_finishes(transport):
+    async def send_message(chat_id, text):
+        transport.app.bot.sent.append({"chat_id": chat_id, "text": text})
+        return SimpleNamespace(message_id=99)
+
+    edits: list[dict] = []
+
+    async def edit_message_text(chat_id, message_id, text):
+        edits.append({"chat_id": chat_id, "message_id": message_id, "text": text})
+
+    transport.app.bot.send_message = send_message
+    transport.app.bot.edit_message_text = edit_message_text
+
+    async def handler(text: str, *, on_delta=None) -> str:
+        assert on_delta is not None
+        await on_delta("Hello ")
+        await on_delta("world")
+        return "Hello world"
+
+    transport.bind(handler, streaming=True)
+    await transport._on_message(make_update("hi"), None)
+
+    assert transport.app.bot.sent == [{"chat_id": OWNER_ID, "text": "Hello  \u258c"}]
+    assert edits == [{"chat_id": OWNER_ID, "message_id": 99, "text": "Hello world"}]
+
+
+async def test_bind_non_streaming_calls_handler_without_on_delta(transport):
+    seen: list[str] = []
+
+    async def handler(text: str) -> str:
+        seen.append(text)
+        return "plain reply"
+
+    transport.bind(handler, streaming=False)
+    await transport._on_message(make_update("hi"), None)
+
+    assert seen == ["hi"]
+    assert transport.app.bot.sent == [{"chat_id": OWNER_ID, "text": "plain reply"}]

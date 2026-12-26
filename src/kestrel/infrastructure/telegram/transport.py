@@ -56,9 +56,19 @@ def split_message(text: str, limit: int = MAX_MESSAGE_CHARS) -> list[str]:
 
 
 class TelegramTransport(ChatTransportPort):
-    def __init__(self, token: str, allowed_user_id: int):
+    def __init__(
+        self,
+        token: str,
+        allowed_user_id: int,
+        *,
+        stream_edit_interval: float = 1.0,
+        stream_min_chars: int = 20,
+    ):
         self._allowed_user_id = allowed_user_id
-        self._handler: Callable[[str], Awaitable[str]] | None = None
+        self._stream_edit_interval = stream_edit_interval
+        self._stream_min_chars = stream_min_chars
+        self._handler: Callable[..., Awaitable[str]] | None = None
+        self._streaming = False
         self._shutdown_hook: Callable[[], Awaitable[None]] | None = None
 
         self.app: Application = (
@@ -75,9 +85,10 @@ class TelegramTransport(ChatTransportPort):
         self.app.add_error_handler(self._on_error)
 
     # ------------------------------------------------------------------ wiring
-    def bind(self, handler: Callable[[str], Awaitable[str]]) -> None:
+    def bind(self, handler: Callable[..., Awaitable[str]], *, streaming: bool = False) -> None:
         """Register the function that turns owner text into the reply text."""
         self._handler = handler
+        self._streaming = streaming
 
     def set_shutdown_hook(self, hook: Callable[[], Awaitable[None]]) -> None:
         self._shutdown_hook = hook
@@ -142,6 +153,26 @@ class TelegramTransport(ChatTransportPort):
             await self.app.bot.send_chat_action(chat_id=msg.chat_id, action=ChatAction.TYPING)
         except Exception:
             pass  # typing indicator is cosmetic
+
+        if self._streaming:
+            from kestrel.infrastructure.telegram.reply_stream import TelegramReplyStream
+
+            stream = TelegramReplyStream(
+                self.app.bot,
+                msg.chat_id,
+                self._send_chunk,
+                min_interval=self._stream_edit_interval,
+                min_chars=self._stream_min_chars,
+            )
+            try:
+                reply = await self._handler(text, on_delta=stream.push)
+            except Exception:
+                logger.exception("Handler crashed while processing a message")
+                reply = (
+                    "Something went wrong while handling that message. Details are in kestrel.log."
+                )
+            await stream.finish(reply)
+            return
 
         try:
             reply = await self._handler(text)
