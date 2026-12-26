@@ -166,3 +166,48 @@ def test_backends_are_structured_supported_by_default():
     primary = FakeLLM(['{"ok": true}'], backend_name="primary")
     chain = make_chain("primary", replies={"primary": primary})
     assert chain.chat("system", TURNS, response_format=JSON_FORMAT) == '{"ok": true}'
+
+
+# --------------------------------------------------------------------------- #
+# Streaming failover                                                           #
+# --------------------------------------------------------------------------- #
+def test_stream_falls_back_when_first_backend_fails_before_first_token():
+    primary = FakeLLM([LLMClientError("down")], backend_name="primary")
+    secondary = FakeLLM(["hello"], chunk_size=2, backend_name="secondary")
+    chain = make_chain("primary", "secondary", replies={"primary": primary, "secondary": secondary})
+
+    assert list(chain.stream_chat("system", TURNS)) == ["he", "ll", "o"]
+    assert chain.last_backend_used == "secondary"
+
+
+def test_stream_raises_without_failover_after_first_token():
+    primary = FakeLLM(["hello"], chunk_size=2, fail_after_chunks=1, backend_name="primary")
+    secondary = FakeLLM(["never"], backend_name="secondary")
+    chain = make_chain("primary", "secondary", replies={"primary": primary, "secondary": secondary})
+
+    gen = chain.stream_chat("system", TURNS)
+    assert next(gen) == "he"
+    with pytest.raises(LLMClientError, match="died mid-stream"):
+        next(gen)
+    assert secondary.calls == []
+
+
+def test_stream_all_backends_failing_raises():
+    primary = FakeLLM([LLMClientError("p down")], backend_name="primary")
+    secondary = FakeLLM([RuntimeError("s down")], backend_name="secondary")
+    chain = make_chain("primary", "secondary", replies={"primary": primary, "secondary": secondary})
+
+    with pytest.raises(LLMClientError, match="all backends failed"):
+        list(chain.stream_chat("system", TURNS))
+
+
+def test_stream_skips_backend_without_structured_output_support():
+    primary = FakeLLM(["unused"], backend_name="primary")
+    secondary = FakeLLM(["ok"], chunk_size=1, backend_name="secondary")
+    chain = make_chain(
+        "primary", "secondary",
+        supports_structured={"primary": False, "secondary": True},
+        replies={"primary": primary, "secondary": secondary},
+    )
+    assert list(chain.stream_chat("system", TURNS, response_format=JSON_FORMAT)) == ["o", "k"]
+    assert primary.calls == []

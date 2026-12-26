@@ -9,7 +9,7 @@ configured is simply absent from the chain (see llm_factory).
 from __future__ import annotations
 
 import logging
-from typing import Mapping, Sequence
+from typing import Iterator, Mapping, Sequence
 
 from kestrel.domain.exceptions import LLMClientError
 from kestrel.domain.models import ChatMessage
@@ -76,6 +76,51 @@ class LLMChain(LLMPort):
                     self.role, name, exc,
                 )
 
+        raise LLMClientError(
+            f"LLMChain '{self.role}': all backends failed. Errors: {' | '.join(errors)}"
+        )
+
+    def stream_chat(
+        self,
+        system_prompt: str,
+        turns: Sequence[ChatMessage],
+        response_format: dict | None = None,
+        max_tokens: int = 800,
+        temperature: float = 0.2,
+    ) -> Iterator[str]:
+        errors: list[str] = []
+        for name in self.order:
+            if response_format is not None and not self.supports_structured.get(name, True):
+                logger.info(
+                    "[%s] skipping '%s' - doesn't support structured output", self.role, name
+                )
+                continue
+            started = False
+            try:
+                for piece in self.backends[name].stream_chat(
+                    system_prompt=system_prompt,
+                    turns=turns,
+                    response_format=response_format,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                ):
+                    started = True
+                    yield piece
+                if not started:
+                    raise LLMClientError("empty response")
+                self.last_backend_used = name
+                logger.info("[%s] backend '%s' stream succeeded", self.role, name)
+                return
+            except Exception as exc:
+                if started:  # cannot fail over after showing text
+                    raise LLMClientError(
+                        f"[{self.role}] '{name}' died mid-stream: {exc}"
+                    ) from exc
+                errors.append(f"{name}: {exc}")
+                logger.warning(
+                    "[%s] backend '%s' failed before first token: %s",
+                    self.role, name, exc,
+                )
         raise LLMClientError(
             f"LLMChain '{self.role}': all backends failed. Errors: {' | '.join(errors)}"
         )
