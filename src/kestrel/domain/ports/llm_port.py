@@ -8,7 +8,7 @@ client - that is what lets OpenRouter, Groq or any future backend be swapped
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Sequence
+from typing import Iterator, Sequence
 
 from kestrel.domain.models import ChatMessage
 
@@ -30,3 +30,14 @@ class LLMPort(ABC):
         raise LLMClientError when they finally give up.
         """
         raise NotImplementedError
+
+    def stream_chat(
+        self,
+        system_prompt: str,
+        turns: Sequence[ChatMessage],
+        response_format: dict | None = None,
+        max_tokens: int = 800,
+        temperature: float = 0.2,
+    ) -> Iterator[str]:
+        """Yield the reply in pieces. Default: no real streaming, one piece."""
+        yield self.chat(system_prompt, turns, response_format, max_tokens, temperature)

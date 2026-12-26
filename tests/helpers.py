@@ -11,6 +11,7 @@ import asyncio
 import time
 from typing import Awaitable, Callable, Iterable, Sequence
 
+from kestrel.domain.exceptions import LLMClientError
 from kestrel.domain.models import ChatMessage
 from kestrel.domain.ports import (
     ChatTransportPort,
@@ -34,10 +35,14 @@ class FakeLLM(LLMPort):
         *,
         error: BaseException | None = None,
         backend_name: str = "fake",
+        chunk_size: int | None = None,
+        fail_after_chunks: int | None = None,
     ):
         self.replies = list(replies)
         self.error = error
         self.backend_name = backend_name
+        self.chunk_size = chunk_size
+        self.fail_after_chunks = fail_after_chunks
         self.calls: list[dict] = []
 
     def chat(
@@ -65,6 +70,21 @@ class FakeLLM(LLMPort):
         if isinstance(reply, BaseException):
             raise reply
         return reply
+
+    def stream_chat(
+        self,
+        system_prompt: str,
+        turns: Sequence[ChatMessage],
+        response_format: dict | None = None,
+        max_tokens: int = 800,
+        temperature: float = 0.2,
+    ):
+        reply = self.chat(system_prompt, turns, response_format, max_tokens, temperature)
+        size = self.chunk_size or len(reply) or 1
+        for count, start in enumerate(range(0, len(reply), size)):
+            if self.fail_after_chunks is not None and count >= self.fail_after_chunks:
+                raise LLMClientError("stream died")
+            yield reply[start:start + size]
 
 
 # --------------------------------------------------------------------------- #
