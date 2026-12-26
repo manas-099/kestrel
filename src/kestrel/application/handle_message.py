@@ -15,12 +15,15 @@ worker thread to keep the Telegram event loop responsive.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import datetime
-from typing import Callable, Mapping
+from typing import Awaitable, Callable, Mapping
 
+from kestrel.application.async_bridge import aiter_from_sync
 from kestrel.application.decisions import parse_supervisor_decision
 from kestrel.application.prompts import build_supervisor_system_prompt
+from kestrel.application.reply_stream import StreamingReplyExtractor
 from kestrel.application.status import describe_state
 from kestrel.application.task_manager import TaskManager, busy_message
 from kestrel.domain.clock import utc_now
@@ -58,7 +61,11 @@ class HandleMessageUseCase:
         self._clock = clock
         self._lock = asyncio.Lock()
 
-    async def execute(self, user_text: str) -> str:
+    async def execute(
+        self,
+        user_text: str,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
+    ) -> str:
         text = (user_text or "").strip()
         if not text:
             return "I can only read text messages right now."
@@ -76,14 +83,17 @@ class HandleMessageUseCase:
             turns = [*self._conversation.recent(), ChatMessage(role="user", content=text)]
 
             try:
-                raw = await asyncio.to_thread(
-                    self._llm.chat,
-                    system_prompt,
-                    turns,
-                    None,
-                    self._max_tokens,
-                    self._temperature,
-                )
+                if on_delta is None:
+                    raw = await asyncio.to_thread(
+                        self._llm.chat,
+                        system_prompt,
+                        turns,
+                        None,
+                        self._max_tokens,
+                        self._temperature,
+                    )
+                else:
+                    raw = await self._stream_raw(system_prompt, turns, on_delta)
             except LLMClientError as exc:
                 logger.error("supervisor LLM failed: %s", exc)
                 reply = LLM_UNAVAILABLE_REPLY
@@ -98,6 +108,29 @@ class HandleMessageUseCase:
             self._conversation.add_user(text)
             self._conversation.add_assistant(reply)
             return reply
+
+    async def _stream_raw(
+        self,
+        system_prompt: str,
+        turns: list[ChatMessage],
+        on_delta: Callable[[str], Awaitable[None]],
+    ) -> str:
+        extractor = StreamingReplyExtractor()
+        try:
+            async for chunk in aiter_from_sync(
+                lambda: self._llm.stream_chat(
+                    system_prompt, turns, None, self._max_tokens, self._temperature
+                )
+            ):
+                delta = extractor.feed(chunk)
+                if delta:
+                    await on_delta(delta)
+        except LLMClientError:
+            if not extractor.shown:
+                raise  # nothing shown: normal failure path
+            logger.exception("stream died after partial reply")
+            return json.dumps({"action": "chat", "message": extractor.shown + " ..."})
+        return extractor.raw
 
     # ------------------------------------------------------------------ decision handling
     async def _apply_decision(self, decision: SupervisorDecision, *, user_text: str) -> str:

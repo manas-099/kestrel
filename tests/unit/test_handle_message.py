@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 import re
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -442,3 +443,70 @@ async def test_prompt_contains_live_phase_of_a_running_task():
     await wait_until(lambda: bool(stack.notifier.messages))
     assert stack.notifier.messages == ["gated done"]
     assert stack.registry.active() is None
+
+
+# --------------------------------------------------------------------------- #
+# streaming                                                                    #
+# --------------------------------------------------------------------------- #
+async def test_chat_reply_is_streamed_and_final_matches():
+    reply = json.dumps({"action": "chat", "message": "Hello there, how are you?"})
+    stack = build(replies=[reply])
+    stack.llm.chunk_size = 4
+    deltas: list[str] = []
+
+    async def on_delta(d: str):
+        deltas.append(d)
+
+    result = await stack.use_case.execute("hi", on_delta=on_delta)
+    assert result == "Hello there, how are you?"
+    assert "".join(deltas) == result
+    assert len(deltas) > 1
+    assert stack.conversation.recent()[-1].content == result
+
+
+async def test_start_job_search_produces_zero_deltas():
+    reply = json.dumps({"action": "start_job_search", "task": "find jobs"})
+    stack = build(replies=[reply])
+    stack.llm.chunk_size = 5
+    deltas: list[str] = []
+
+    async def on_delta(d: str):
+        deltas.append(d)
+
+    try:
+        result = await stack.use_case.execute("find jobs", on_delta=on_delta)
+        assert result.startswith("Started job search (task task-1).")
+        assert deltas == []
+        await wait_until(lambda: bool(stack.notifier.messages))
+    finally:
+        await stack.tasks.shutdown()
+
+
+async def test_mid_stream_failure_after_text_returns_partial_with_ellipsis():
+    reply = json.dumps({"action": "chat", "message": "Hello world from Kestrel"})
+    # chunk_size=6 -> {"acti | on": " | chat", |  "mess | age":  | "Hello |  world...
+    stack = build(replies=[reply])
+    stack.llm.chunk_size = 6
+    stack.llm.fail_after_chunks = 7
+    deltas: list[str] = []
+
+    async def on_delta(d: str):
+        deltas.append(d)
+
+    result = await stack.use_case.execute("hi", on_delta=on_delta)
+    assert result.endswith(" ...")
+    assert '{"action"' not in result
+    assert "".join(deltas) + " ..." == result
+    assert stack.conversation.recent()[-1].content == result
+
+
+async def test_stream_failure_before_any_text_returns_unavailable_reply():
+    stack = build(replies=[LLMClientError("down")])
+    deltas: list[str] = []
+
+    async def on_delta(d: str):
+        deltas.append(d)
+
+    result = await stack.use_case.execute("hi", on_delta=on_delta)
+    assert result == LLM_UNAVAILABLE_REPLY
+    assert deltas == []
