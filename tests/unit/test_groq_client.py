@@ -201,6 +201,57 @@ def test_fallback_client_switches_to_fallback_after_primary_exhausted():
     assert client.chat("system", TURNS, None, 321, 0.1) == "fallback reply"
     assert len(primary.calls) == 2
     assert len(fallback.calls) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Streaming                                                                    #
+# --------------------------------------------------------------------------- #
+def make_stream_chunk(content: str | None):
+    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content))])
+
+
+def test_groq_stream_yields_tokens_and_skips_empty_deltas():
+    chunks = [make_stream_chunk(None), make_stream_chunk("a"), make_stream_chunk(""), make_stream_chunk("b")]
+    completions = FakeCompletions(response=iter(chunks))
+    client = object.__new__(GroqLLMClient)
+    client.model = "openai/gpt-oss-120b"
+    client.timeout = 10
+    client.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+    got = list(client.stream_chat("sys", TURNS))
+    assert got == ["a", "b"]
+    assert completions.calls[0]["stream"] is True
+    assert completions.calls[0]["reasoning_effort"] == "low"
+
+
+def test_groq_fallback_stream_uses_fallback_only_before_first_token(monkeypatch):
+    monkeypatch.setattr(groq_module.time, "sleep", lambda _: None)
+    primary = FakeLLM([RuntimeError("p1"), RuntimeError("p2")])
+    fallback = FakeLLM(["fb-reply"], chunk_size=3)
+    settings = GroqSettings(
+        _env_file=None,
+        API_KEY="k",
+        PRIMARY_MODEL="p",
+        FALLBACK_MODEL="f",
+        MAX_RETRIES_PER_MODEL=2,
+        RETRY_DELAY_SECONDS=0.0,
+    )
+    client = GroqFallbackClient(settings)
+    client.primary = primary
+    client.fallback = fallback
+
+    assert list(client.stream_chat("sys", TURNS)) == ["fb-", "rep", "ly"]
+
+    # Mid-stream failure on primary must NOT switch to fallback
+    primary_mid = FakeLLM(["abcdef"], chunk_size=2, fail_after_chunks=1)
+    fallback_mid = FakeLLM(["unused"])
+    client.primary = primary_mid
+    client.fallback = fallback_mid
+    gen = client.stream_chat("sys", TURNS)
+    assert next(gen) == "ab"
+    with pytest.raises(LLMClientError, match="Primary died mid-stream"):
+        next(gen)
+    assert fallback_mid.calls == []
     assert fallback.calls[0]["max_tokens"] == 321
     assert fallback.calls[0]["temperature"] == 0.1
 
@@ -237,3 +288,54 @@ def test_fallback_client_raises_when_both_models_fail():
     assert "fallback down" in message
     assert len(primary.calls) == 2
     assert len(fallback.calls) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Streaming                                                                    #
+# --------------------------------------------------------------------------- #
+def make_stream_chunk(content: str | None):
+    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content))])
+
+
+def test_groq_stream_yields_tokens_and_skips_empty_deltas():
+    chunks = [make_stream_chunk(None), make_stream_chunk("a"), make_stream_chunk(""), make_stream_chunk("b")]
+    completions = FakeCompletions(response=iter(chunks))
+    client = object.__new__(GroqLLMClient)
+    client.model = "openai/gpt-oss-120b"
+    client.timeout = 10
+    client.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+    got = list(client.stream_chat("sys", TURNS))
+    assert got == ["a", "b"]
+    assert completions.calls[0]["stream"] is True
+    assert completions.calls[0]["reasoning_effort"] == "low"
+
+
+def test_groq_fallback_stream_uses_fallback_only_before_first_token(monkeypatch):
+    monkeypatch.setattr(groq_module.time, "sleep", lambda _: None)
+    primary = FakeLLM([RuntimeError("p1"), RuntimeError("p2")])
+    fallback = FakeLLM(["fb-reply"], chunk_size=3)
+    settings = GroqSettings(
+        _env_file=None,
+        API_KEY="k",
+        PRIMARY_MODEL="p",
+        FALLBACK_MODEL="f",
+        MAX_RETRIES_PER_MODEL=2,
+        RETRY_DELAY_SECONDS=0.0,
+    )
+    client = GroqFallbackClient(settings)
+    client.primary = primary
+    client.fallback = fallback
+
+    assert list(client.stream_chat("sys", TURNS)) == ["fb-", "rep", "ly"]
+
+    # Mid-stream failure on primary must NOT switch to fallback
+    primary_mid = FakeLLM(["abcdef"], chunk_size=2, fail_after_chunks=1)
+    fallback_mid = FakeLLM(["unused"])
+    client.primary = primary_mid
+    client.fallback = fallback_mid
+    gen = client.stream_chat("sys", TURNS)
+    assert next(gen) == "ab"
+    with pytest.raises(LLMClientError, match="Primary died mid-stream"):
+        next(gen)
+    assert fallback_mid.calls == []

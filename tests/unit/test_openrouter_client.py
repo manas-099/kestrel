@@ -259,3 +259,127 @@ def test_single_attempt_setting_stops_after_one_failure(monkeypatch):
 
 def summary(message: dict) -> dict:
     return {"role": message["role"], "content": message["content"]}
+
+
+# --------------------------------------------------------------------------- #
+# Streaming                                                                    #
+# --------------------------------------------------------------------------- #
+class FakeStreamResponse:
+    def __init__(self, lines=(), *, status_code: int = 200, text: str = "", error_mid_stream: BaseException | None = None):
+        self.status_code = status_code
+        self._lines = list(lines)
+        self.text = text
+        self.encoding = "utf-8"
+        self._error_mid_stream = error_mid_stream
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def iter_lines(self, decode_unicode: bool = True):
+        for idx, line in enumerate(self._lines):
+            if self._error_mid_stream is not None and idx == len(self._lines) - 1:
+                raise self._error_mid_stream
+            yield line
+
+
+def sse(*tokens: str) -> list[str]:
+    lines = [": OPENROUTER PROCESSING", ""]
+    lines += [f"data: {json.dumps({'choices': [{'delta': {'content': t}}]})}" for t in tokens]
+    return lines + ["data: [DONE]"]
+
+
+import json
+
+
+def install_stream_post(monkeypatch, *scripted):
+    calls: list[dict] = []
+    queue = list(scripted)
+
+    def fake_post(url, *, headers=None, json=None, timeout=None, stream=False):
+        calls.append({"url": url, "headers": headers, "json": json, "timeout": timeout, "stream": stream})
+        if not queue:
+            raise AssertionError("requests.post called more times than scripted")
+        item = queue.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    monkeypatch.setattr(openrouter_module.requests, "post", fake_post)
+    monkeypatch.setattr(openrouter_module.time, "sleep", lambda _seconds: None)
+    return calls
+
+
+def test_stream_yields_tokens_in_order_and_ignores_comments(monkeypatch):
+    calls = install_stream_post(monkeypatch, FakeStreamResponse(sse("hel", "lo")))
+    client = OpenRouterClient(make_settings())
+    tokens = list(client.stream_chat("sys", TURNS))
+    assert tokens == ["hel", "lo"]
+    assert calls[0]["stream"] is True
+    assert calls[0]["json"]["stream"] is True
+
+
+def test_stream_http_500_before_token_retries_then_succeeds(monkeypatch):
+    calls = install_stream_post(
+        monkeypatch,
+        FakeStreamResponse(status_code=500, text="server err"),
+        FakeStreamResponse(sse("ok")),
+    )
+    client = OpenRouterClient(make_settings())
+    assert list(client.stream_chat("sys", TURNS)) == ["ok"]
+    assert len(calls) == 2
+
+
+def test_stream_http_400_gives_up_without_retry(monkeypatch):
+    calls = install_stream_post(
+        monkeypatch,
+        FakeStreamResponse(status_code=400, text="bad request"),
+        FakeStreamResponse(sse("never")),
+    )
+    client = OpenRouterClient(make_settings())
+    with pytest.raises(LLMClientError, match="http_400"):
+        list(client.stream_chat("sys", TURNS))
+    assert len(calls) == 1
+
+
+def test_stream_error_chunk_before_first_token_is_retried(monkeypatch):
+    err_lines = [f"data: {json.dumps({'error': {'message': 'overloaded'}})}"]
+    calls = install_stream_post(
+        monkeypatch,
+        FakeStreamResponse(err_lines),
+        FakeStreamResponse(sse("recovered")),
+    )
+    client = OpenRouterClient(make_settings())
+    assert list(client.stream_chat("sys", TURNS)) == ["recovered"]
+    assert len(calls) == 2
+
+
+def test_stream_error_after_first_token_raises_without_retry(monkeypatch):
+    lines = [
+        f"data: {json.dumps({'choices': [{'delta': {'content': 'hi'}}]})}",
+        f"data: {json.dumps({'error': {'message': 'midstream fail'}})}",
+    ]
+    calls = install_stream_post(
+        monkeypatch,
+        FakeStreamResponse(lines),
+        FakeStreamResponse(sse("never")),
+    )
+    client = OpenRouterClient(make_settings())
+    gen = client.stream_chat("sys", TURNS)
+    assert next(gen) == "hi"
+    with pytest.raises(LLMClientError, match="stream interrupted"):
+        next(gen)
+    assert len(calls) == 1
+
+
+def test_stream_empty_raises(monkeypatch):
+    install_stream_post(
+        monkeypatch,
+        FakeStreamResponse([": keepalive", "data: [DONE]"]),
+        FakeStreamResponse([": keepalive", "data: [DONE]"]),
+    )
+    client = OpenRouterClient(make_settings())
+    with pytest.raises(LLMClientError, match="empty_stream"):
+        list(client.stream_chat("sys", TURNS))
