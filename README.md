@@ -209,6 +209,14 @@ If every backend in the chain fails, the owner gets a short "supervisor model un
 | --- | --- | --- |
 | `LOG_LEVEL` | `INFO` | Console level. Logs also go to the rotating file `kestrel.log`. Bot tokens and API keys are redacted; `httpx`/`httpcore` logs are kept at WARNING so the Telegram URL never leaks the token. |
 
+### Streaming
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `STREAM_ENABLED` | `true` | Stream supervisor chat replies token by token to Telegram. |
+| `STREAM_EDIT_INTERVAL_SECONDS` | `1.0` | Minimum seconds between Telegram message edits while streaming (must be `> 0.3`). |
+| `STREAM_MIN_CHARS_DELTA` | `20` | Minimum new characters before editing the Telegram message (must be `>= 1`). |
+
 ---
 
 ## Adding a subagent or swapping an adapter

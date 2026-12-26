@@ -15,6 +15,7 @@ from kestrel.config.settings import (
     GroqSettings,
     OpencodeSettings,
     OpenRouterSettings,
+    StreamSettings,
     SupervisorSettings,
     TelegramSettings,
 )
@@ -91,6 +92,7 @@ def patch_runtime_settings(
             FALLBACK_MODEL="openai/gpt-oss-20b",
             RETRY_DELAY_SECONDS=0.0,
         ),
+        "stream": StreamSettings(_env_file=None, ENABLED=False),
     }
     for name, value in values.items():
         monkeypatch.setattr(main_module, f"get_{name}_settings", lambda value=value: value)

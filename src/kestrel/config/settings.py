@@ -135,6 +135,17 @@ class LoggingSettings(_EnvBase):
     LOG_LEVEL: str = "INFO"
 
 
+class StreamSettings(_EnvBase):
+    model_config = SettingsConfigDict(
+        env_file=_ENV_FILES, env_file_encoding="utf-8", extra="ignore",
+        env_prefix="STREAM_",
+    )
+
+    ENABLED: bool = True
+    EDIT_INTERVAL_SECONDS: float = 1.0
+    MIN_CHARS_DELTA: int = 20
+
+
 # --------------------------------------------------------------------------- #
 # Cached accessors                                                             #
 # --------------------------------------------------------------------------- #
@@ -166,3 +177,8 @@ def get_opencode_settings() -> OpencodeSettings:
 @lru_cache
 def get_logging_settings() -> LoggingSettings:
     return LoggingSettings()
+
+
+@lru_cache
+def get_stream_settings() -> StreamSettings:
+    return StreamSettings()

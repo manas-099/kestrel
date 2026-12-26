@@ -528,3 +528,37 @@ async def test_fallback_backend_can_also_start_a_task():
         assert stack.notifier.messages == ["Done: fallback search"]
     finally:
         await stack.tasks.shutdown()
+
+
+async def test_streaming_chat_and_non_streaming_job_search_through_real_chain():
+    openrouter = FakeLLM(
+        [
+            '{"action": "chat", "message": "Streaming works end to end!"}',
+            '{"action": "start_job_search", "task": "search jobs"}',
+        ],
+        backend_name="openrouter",
+        chunk_size=5,
+    )
+    stack = build_stack(openrouter=openrouter)
+
+    class FakeStream:
+        def __init__(self):
+            self.deltas: list[str] = []
+
+        async def push(self, delta: str):
+            self.deltas.append(delta)
+
+    chat_stream = FakeStream()
+    chat_reply = await stack.use_case.execute("hey", on_delta=chat_stream.push)
+    assert chat_reply == "Streaming works end to end!"
+    assert "".join(chat_stream.deltas) == chat_reply
+    assert len(chat_stream.deltas) > 1
+
+    job_stream = FakeStream()
+    try:
+        job_reply = await stack.use_case.execute("search jobs", on_delta=job_stream.push)
+        assert job_reply.startswith("Started job search (task run-1).")
+        assert job_stream.deltas == []
+        await wait_until(lambda: bool(stack.notifier.messages))
+    finally:
+        await stack.tasks.shutdown()

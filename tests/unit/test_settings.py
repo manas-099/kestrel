@@ -9,12 +9,14 @@ from kestrel.config.settings import (
     LoggingSettings,
     OpencodeSettings,
     OpenRouterSettings,
+    StreamSettings,
     SupervisorSettings,
     TelegramSettings,
     get_groq_settings,
     get_logging_settings,
     get_opencode_settings,
     get_openrouter_settings,
+    get_stream_settings,
     get_supervisor_settings,
     get_telegram_settings,
 )
@@ -182,3 +184,36 @@ def test_cached_accessors_return_the_same_instance():
     assert get_groq_settings() is get_groq_settings()
     assert get_opencode_settings() is get_opencode_settings()
     assert get_logging_settings() is get_logging_settings()
+    assert get_stream_settings() is get_stream_settings()
+
+
+def test_stream_settings_defaults():
+    settings = StreamSettings(_env_file=None)
+    assert settings.ENABLED is True
+    assert settings.EDIT_INTERVAL_SECONDS == pytest.approx(1.0)
+    assert settings.MIN_CHARS_DELTA == 20
+
+
+def test_validate_config_rejects_bad_stream_settings(monkeypatch, tmp_path):
+    import kestrel.main as main_module
+
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    monkeypatch.setattr(main_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        main_module,
+        "get_telegram_settings",
+        lambda: TelegramSettings(_env_file=None, TELEGRAM_BOT_TOKEN="123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456", ALLOWED_USER_ID="123"),
+    )
+    monkeypatch.setattr(main_module, "get_opencode_settings", lambda: OpencodeSettings(_env_file=None))
+    monkeypatch.setattr(main_module.shutil, "which", lambda _cmd: "opencode")
+    monkeypatch.setattr(main_module, "get_openrouter_settings", lambda: OpenRouterSettings(_env_file=None, API_KEY="k"))
+    monkeypatch.setattr(main_module, "get_groq_settings", lambda: GroqSettings(_env_file=None))
+    monkeypatch.setattr(
+        main_module,
+        "get_stream_settings",
+        lambda: StreamSettings(_env_file=None, EDIT_INTERVAL_SECONDS=0.2, MIN_CHARS_DELTA=0),
+    )
+
+    problems = main_module.validate_config()
+    assert any("STREAM_EDIT_INTERVAL_SECONDS" in p for p in problems)
+    assert any("STREAM_MIN_CHARS_DELTA" in p for p in problems)

@@ -23,6 +23,7 @@ from kestrel.config.settings import (
     get_logging_settings,
     get_opencode_settings,
     get_openrouter_settings,
+    get_stream_settings,
     get_supervisor_settings,
     get_telegram_settings,
 )
@@ -86,6 +87,16 @@ def validate_config() -> list[str]:
         problems.append(
             "No supervisor LLM key found. Set OPENROUTER_API_KEY and/or GROQ_API_KEY in .env."
         )
+
+    stream = get_stream_settings()
+    if stream.EDIT_INTERVAL_SECONDS <= 0.3:
+        problems.append(
+            f"STREAM_EDIT_INTERVAL_SECONDS must be greater than 0.3, got {stream.EDIT_INTERVAL_SECONDS!r}."
+        )
+    if stream.MIN_CHARS_DELTA < 1:
+        problems.append(
+            f"STREAM_MIN_CHARS_DELTA must be at least 1, got {stream.MIN_CHARS_DELTA!r}."
+        )
     return problems
 
 
@@ -94,6 +105,7 @@ def build_runtime() -> tuple[TelegramTransport, object]:
     telegram = get_telegram_settings()
     supervisor = get_supervisor_settings()
     opencode_settings = get_opencode_settings()
+    stream_settings = get_stream_settings()
 
     llm = LLMClientFactory.build_supervisor_chain(
         supervisor, get_openrouter_settings(), get_groq_settings()
@@ -102,6 +114,8 @@ def build_runtime() -> tuple[TelegramTransport, object]:
     transport = TelegramTransport(
         token=telegram.TELEGRAM_BOT_TOKEN.strip(),
         allowed_user_id=telegram.allowed_user_id,
+        stream_edit_interval=stream_settings.EDIT_INTERVAL_SECONDS,
+        stream_min_chars=stream_settings.MIN_CHARS_DELTA,
     )
 
     registry = InMemoryTaskRegistry()
@@ -121,7 +135,7 @@ def build_runtime() -> tuple[TelegramTransport, object]:
         temperature=supervisor.TEMPERATURE,
     )
 
-    transport.bind(use_case.execute)
+    transport.bind(use_case.execute, streaming=stream_settings.ENABLED)
     transport.set_shutdown_hook(tasks.shutdown)
     return transport, llm
 
